@@ -1,0 +1,58 @@
+name: jitsu-repro
+
+services:
+  kafka:
+    image: apache/kafka:4.2.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    healthcheck:
+      test: /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_PASSWORD: synthetic
+    healthcheck:
+      test: pg_isready -U postgres -h localhost
+      interval: 2s
+      retries: 30
+    networks:
+      default:
+        # The same address after a reconnect, so that an open connection can go on.
+        ipv4_address: 172.30.77.10
+
+  bulker:
+    image: jitsucom/bulker:2.15.0-beta.159@sha256:ef6c8d2b9ecc95f2fdfc961debb26b15c1ebdbf13ba253aab88d5f255bae6cc0
+    depends_on:
+      kafka: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    environment:
+      BULKER_INSTANCE_ID: bulker-1
+      BULKER_RAW_AUTH_TOKENS: synthetic
+      BULKER_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      BULKER_KAFKA_TOPIC_REPLICATION_FACTOR: 1
+      BULKER_DESTINATION_PG: >-
+        {"id": "pg", "type": "postgres", "options": {"mode": "stream"}, "credentials": {"host": "172.30.77.10",
+        "port": 5432, "database": "postgres", "defaultSchema": "public", "username": "postgres",
+        "password": "synthetic", "sslMode": "disable"}}
+    volumes:
+      - ./events:/events:ro
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.77.0/24
